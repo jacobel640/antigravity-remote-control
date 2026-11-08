@@ -226,7 +226,10 @@ class UIBridge(private val onScrollStateReported: (Boolean, Long) -> Unit) {
                     try {
                     var BTN_ID = '_antigravitySettingsBtn';
                     // Width kept clear at the top right for the parent frame's account widget.
-                    var CORNER_RESERVE_PX = 60;
+                    // The widget grew from the avatar alone (~48px) to a feedback button plus
+                    // the avatar (~92px); anything inside it is covered, and a tap there opens
+                    // Google's feedback dialog instead of ours.
+                    var CORNER_RESERVE_PX = 104;
                     var placed = false;
                     var lastPlacementSent = null;
 
@@ -362,7 +365,7 @@ class UIBridge(private val onScrollStateReported: (Boolean, Long) -> Unit) {
                         b.style.cssText = 'all:unset;display:inline-flex;align-items:center;' +
                             'justify-content:center;width:32px;height:32px;flex:0 0 auto;' +
                             'cursor:pointer;border-radius:50%;color:inherit;opacity:0.75;' +
-                            'align-self:center;margin:0 6px;-webkit-tap-highlight-color:transparent;';
+                            'align-self:center;margin:0;-webkit-tap-highlight-color:transparent;';
                         // Built through DOM calls rather than innerHTML: the page enforces
                         // Trusted Types, which rejects raw HTML string assignment outright.
                         // currentColor keeps the icon in step with the site's own theme.
@@ -391,6 +394,34 @@ class UIBridge(private val onScrollStateReported: (Boolean, Long) -> Unit) {
                         // from being read as page gestures.
                         b.addEventListener('touchstart', function(e) { e.stopPropagation(); }, true);
                         return b;
+                    }
+
+                    // The bar is [flexible title group][fixed group of icon buttons]. The title
+                    // group is the only thing that shrinks, so every pixel the button takes from
+                    // the bar itself comes straight out of the instance dropdown. Joining the
+                    // icon group instead costs only that group's tighter gap, and keeps the
+                    // button among controls of the same kind. The group is recognised by shape:
+                    // the bar's last child, a non-growing flex row holding real controls.
+                    function iconGroup(bar) {
+                        var last = bar.lastElementChild;
+                        if (!last || last.id === BTN_ID) return null;
+                        var style;
+                        try { style = window.getComputedStyle(last); } catch (err) { return null; }
+                        if (style.display.indexOf('flex') < 0) return null;
+                        if (style.flexDirection.indexOf('row') !== 0) return null;
+                        if (parseFloat(style.flexGrow) > 0) return null;
+                        if (!last.querySelector('button,[role=button],a')) return null;
+                        return last;
+                    }
+
+                    // Appends to the bar, or leads the icon group when there is one.
+                    function insertInto(bar, btn) {
+                        var group = iconGroup(bar);
+                        if (group) {
+                            group.insertBefore(btn, group.firstElementChild);
+                        } else {
+                            bar.appendChild(btn);
+                        }
                     }
 
                     function placeButton() {
@@ -423,11 +454,11 @@ class UIBridge(private val onScrollStateReported: (Boolean, Long) -> Unit) {
                         if (!bar) { placed = false; reportPlacement('0'); return; }
                         try {
                             var btn = existing && !existing.isConnected ? existing : buildButton();
-                            bar.appendChild(btn);
+                            insertInto(bar, btn);
                             if (btn.firstChild && btn.firstChild.setAttribute) {
                                 btn.firstChild.setAttribute('fill', iconColor(bar));
                             }
-                            fitButton(bar, btn);
+                            fitButton(btn.parentElement, btn);
                             placed = true;
                             reportPlacement('1');
                         } catch (err) {

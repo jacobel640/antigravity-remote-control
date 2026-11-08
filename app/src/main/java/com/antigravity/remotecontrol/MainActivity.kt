@@ -2,9 +2,12 @@ package com.antigravity.remotecontrol
 
 import android.Manifest
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup.MarginLayoutParams
 import android.webkit.WebView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -26,6 +29,7 @@ import com.antigravity.remotecontrol.web.WebEngineManager
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.progressindicator.LinearProgressIndicator
+import kotlin.math.max
 
 class MainActivity : AppCompatActivity() {
 
@@ -91,10 +95,10 @@ class MainActivity : AppCompatActivity() {
             val displayCutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
             
             // Combine system bars and cutout for safe areas
-            val topInset = kotlin.math.max(systemBars.top, displayCutout.top)
-            val bottomInset = kotlin.math.max(systemBars.bottom, displayCutout.bottom)
-            val leftInset = kotlin.math.max(systemBars.left, displayCutout.left)
-            val rightInset = kotlin.math.max(systemBars.right, displayCutout.right)
+            val topInset = max(systemBars.top, displayCutout.top)
+            val bottomInset = max(systemBars.bottom, displayCutout.bottom)
+            val leftInset = max(systemBars.left, displayCutout.left)
+            val rightInset = max(systemBars.right, displayCutout.right)
 
             // Apply padding to the web container to ensure content stays within safe areas
             webContainer.updatePadding(
@@ -108,13 +112,39 @@ class MainActivity : AppCompatActivity() {
             progressBar.updatePadding(top = topInset)
             
             // Floating button adjustments
-            val fabParams = fabSecurity.layoutParams as android.view.ViewGroup.MarginLayoutParams
+            val fabParams = fabSecurity.layoutParams as MarginLayoutParams
             fabParams.topMargin = topInset + (16 * resources.displayMetrics.density).toInt()
             fabParams.leftMargin = leftInset + (16 * resources.displayMetrics.density).toInt()
             fabSecurity.layoutParams = fabParams
 
-            windowInsets
+            // Consumed, not passed on: the padding above already keeps the WebView clear of
+            // the system bars. Passing the insets down as well makes the WebView report them
+            // again as CSS env(safe-area-inset-*), so any page element that honours the safe
+            // area is offset twice. Google's floating account widget does exactly that, and
+            // drops a full status-bar height below the top bar it is meant to sit in.
+            WindowInsetsCompat.CONSUMED
         }
+    }
+
+    // The manifest lists uiMode in configChanges so that a light/dark switch does not
+    // recreate the activity and reload the page (which would drop the live session).
+    // The price is that nothing re-reads the theme: the WebView follows the new mode on its
+    // own, but the window background behind the system-bar padding and the bar icon tint
+    // stay as they were at launch. Re-apply both here.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applySystemBarTheme(newConfig)
+    }
+
+    private fun applySystemBarTheme(config: Configuration) {
+        val night = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val background = getColor(
+            if (night) R.color.md_theme_dark_background else R.color.md_theme_light_background
+        )
+        window.setBackgroundDrawable(ColorDrawable(background))
+        // Re-derives light/dark status and navigation bar icons from the current uiMode.
+        enableEdgeToEdge()
     }
 
     override fun onResume() {
