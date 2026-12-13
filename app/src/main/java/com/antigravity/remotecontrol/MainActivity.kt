@@ -93,10 +93,17 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.coordinatorLayout)) { _, windowInsets ->
             val systemBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
             val displayCutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
-            
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+
             // Combine system bars and cutout for safe areas
             val topInset = max(systemBars.top, displayCutout.top)
-            val bottomInset = max(systemBars.bottom, displayCutout.bottom)
+            // The keyboard has to be handled here, by hand. enableEdgeToEdge() turns off
+            // decorFitsSystemWindows, and from Android 11 on that also turns off the manifest's
+            // adjustResize: the window keeps its full height and the keyboard arrives only as
+            // an IME inset. Nothing else sees that inset (they are consumed below), so without
+            // this the WebView never shrinks and the page's bottom-anchored input box stays
+            // behind the keyboard. The IME inset already includes the navigation bar under it.
+            val bottomInset = max(max(systemBars.bottom, displayCutout.bottom), ime.bottom)
             val leftInset = max(systemBars.left, displayCutout.left)
             val rightInset = max(systemBars.right, displayCutout.right)
 
@@ -118,7 +125,7 @@ class MainActivity : AppCompatActivity() {
             fabSecurity.layoutParams = fabParams
 
             // Consumed, not passed on: the padding above already keeps the WebView clear of
-            // the system bars. Passing the insets down as well makes the WebView report them
+            // the system bars and the keyboard. Passing the insets down as well makes the WebView report them
             // again as CSS env(safe-area-inset-*), so any page element that honours the safe
             // area is offset twice. Google's floating account widget does exactly that, and
             // drops a full status-bar height below the top bar it is meant to sit in.
