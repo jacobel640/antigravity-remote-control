@@ -424,7 +424,46 @@ class UIBridge(private val onScrollStateReported: (Boolean, Long) -> Unit) {
                         }
                     }
 
-                    function placeButton() {
+                    // Viewport width when the button was last placed. fitButton() only ever
+                    // walks the button left, so after a rotation or a split-screen resize it
+                    // stayed squeezed to the left of where the wider bar has room for it.
+                    var placedAtWidth = 0;
+
+                    // Sets the icon ink only when it actually changes, so a pass that finds
+                    // nothing new does not touch the DOM.
+                    function syncIconColor(btn) {
+                        var svg = btn.firstChild;
+                        if (!svg || !svg.setAttribute || !btn.parentElement) return;
+                        var ink = iconColor(btn.parentElement);
+                        if (svg.getAttribute('fill') !== ink) svg.setAttribute('fill', ink);
+                    }
+
+                    // A button that is still in the document is not proof that the user can
+                    // see it. An SPA can keep an old header in the DOM, hidden, while it
+                    // renders a new one; the button then said "placed" from inside a bar
+                    // nobody could see, and since that also kept the native fallback hidden,
+                    // no settings button showed at all. So every pass checks that the button
+                    // is visible, still in the top strip, and (on deep passes, which cost a
+                    // full scan) still inside the bar the page is showing now.
+                    function stillInPlace(btn, deep) {
+                        if (!btn.parentElement) return false;
+                        if (placedAtWidth && placedAtWidth !== window.innerWidth) return false;
+                        var r;
+                        try { r = btn.getBoundingClientRect(); } catch (err) { return false; }
+                        if (r.width === 0 || r.height === 0) return false;
+                        if (r.top > 96 || r.bottom < 0) return false;
+                        try {
+                            if (window.getComputedStyle(btn).visibility === 'hidden') return false;
+                        } catch (err) {}
+                        if (deep) {
+                            var bar;
+                            try { bar = findBar(); } catch (err) { bar = null; }
+                            if (bar && !bar.contains(btn)) return false;
+                        }
+                        return true;
+                    }
+
+                    function placeButton(deep) {
                         var existing = document.getElementById(BTN_ID);
                         // Re-checked even when already placed: this frame may only become a
                         // shell later, once the app swaps in the frame that owns the real UI.
@@ -441,13 +480,14 @@ class UIBridge(private val onScrollStateReported: (Boolean, Long) -> Unit) {
                             return;
                         }
                         if (existing && existing.isConnected) {
-                            var svgNow = existing.firstChild;
-                            if (svgNow && svgNow.setAttribute && existing.parentElement) {
-                                svgNow.setAttribute('fill', iconColor(existing.parentElement));
+                            if (stillInPlace(existing, deep)) {
+                                syncIconColor(existing);
                                 fitButton(existing.parentElement, existing);
+                                reportPlacement('1');
+                                return;
                             }
-                            reportPlacement('1');
-                            return;
+                            // Out of step with the UI: pull it out and place it again below.
+                            try { existing.parentNode.removeChild(existing); } catch (err) {}
                         }
                         var bar;
                         try { bar = findBar(); } catch (err) { bar = null; }
@@ -455,10 +495,9 @@ class UIBridge(private val onScrollStateReported: (Boolean, Long) -> Unit) {
                         try {
                             var btn = existing && !existing.isConnected ? existing : buildButton();
                             insertInto(bar, btn);
-                            if (btn.firstChild && btn.firstChild.setAttribute) {
-                                btn.firstChild.setAttribute('fill', iconColor(bar));
-                            }
+                            syncIconColor(btn);
                             fitButton(btn.parentElement, btn);
+                            placedAtWidth = window.innerWidth;
                             placed = true;
                             reportPlacement('1');
                         } catch (err) {
@@ -472,19 +511,92 @@ class UIBridge(private val onScrollStateReported: (Boolean, Long) -> Unit) {
                     function queuePlace() {
                         if (placeQueued) return;
                         placeQueued = true;
-                        setTimeout(function() { placeQueued = false; placeButton(); }, 300);
+                        setTimeout(function() { placeQueued = false; placeButton(false); }, 300);
+                    }
+
+                    // True when a mutation only added or removed our own button. Moving the
+                    // button now happens on more passes than before, and without this filter
+                    // each move would schedule another pass.
+                    function isOwnMutation(rec) {
+                        var lists = [rec.addedNodes, rec.removedNodes];
+                        var seen = 0;
+                        for (var l = 0; l < lists.length; l++) {
+                            for (var i = 0; i < lists[l].length; i++) {
+                                if (lists[l][i].id !== BTN_ID) return false;
+                                seen++;
+                            }
+                        }
+                        return seen > 0;
                     }
 
                     try {
-                        new MutationObserver(queuePlace).observe(
-                            document.documentElement, {childList: true, subtree: true});
+                        new MutationObserver(function(records) {
+                            for (var i = 0; i < records.length; i++) {
+                                if (!isOwnMutation(records[i])) { queuePlace(); return; }
+                            }
+                        }).observe(document.documentElement, {childList: true, subtree: true});
                     } catch (err) {}
-                    setInterval(placeButton, 2000);
+
+                    // Theme switches usually flip a class or attribute on <html> or <body>
+                    // and add or remove no nodes, so the observer above never saw them and the
+                    // icon kept the old theme's ink until the next slow pass. Watch those two
+                    // elements and the system colour scheme directly.
+                    function syncColorNow() {
+                        var b = document.getElementById(BTN_ID);
+                        if (b && b.isConnected) syncIconColor(b);
+                    }
+                    try {
+                        var themeObserver = new MutationObserver(function() {
+                            setTimeout(syncColorNow, 50);
+                        });
+                        var themeAttrs = {attributes: true,
+                            attributeFilter: ['class', 'style', 'data-theme', 'theme']};
+                        themeObserver.observe(document.documentElement, themeAttrs);
+                        var watchBody = function() {
+                            if (document.body) themeObserver.observe(document.body, themeAttrs);
+                        };
+                        if (document.body) watchBody();
+                        else document.addEventListener('DOMContentLoaded', watchBody);
+                    } catch (err) {}
+                    try {
+                        var scheme = window.matchMedia('(prefers-color-scheme: dark)');
+                        var onScheme = function() { setTimeout(syncColorNow, 50); };
+                        if (scheme.addEventListener) scheme.addEventListener('change', onScheme);
+                        else if (scheme.addListener) scheme.addListener(onScheme);
+                    } catch (err) {}
+
+                    // Rotation and split screen change the bar's width; in-app navigation
+                    // can swap between screens with and without the button.
+                    window.addEventListener('resize', queuePlace);
+                    window.addEventListener('popstate', queuePlace);
+                    window.addEventListener('hashchange', queuePlace);
+
+                    // The slow pass is the deep one: it also confirms the button sits in the
+                    // bar the page is showing now, which needs a full scan of the document.
+                    setInterval(function() { placeButton(true); }, 2000);
                     queuePlace();
                     } catch (err) {
                         // Never let a failure here take the scroll detection down with it.
                     }
 
+                    // ---- Keyboard ----------------------------------------------------
+                    // The app now shrinks the WebView when the keyboard opens. A layout that
+                    // pins its input box to the bottom follows on its own; this covers a box
+                    // that sits inside a scrolled container and would stay below the new
+                    // bottom edge. 'nearest' does nothing when the box is already visible.
+                    try {
+                        window.addEventListener('resize', function() {
+                            var el = document.activeElement;
+                            if (!el || el === document.body || el.tagName === 'IFRAME') return;
+                            var editable = el.isContentEditable ||
+                                /^(INPUT|TEXTAREA|SELECT)${'$'}/.test(el.tagName);
+                            if (!editable) return;
+                            setTimeout(function() {
+                                try { el.scrollIntoView({block: 'nearest', inline: 'nearest'}); }
+                                catch (err) {}
+                            }, 80);
+                        });
+                    } catch (err) {}
 
 
                     // Keeps the latch fresh when a frame scrolls or opens a sheet without
